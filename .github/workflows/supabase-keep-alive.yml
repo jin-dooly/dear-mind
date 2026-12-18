@@ -1,6 +1,6 @@
-# Supabase 무료 플랜은 7일 동안 활동이 없으면 프로젝트를 일시정지해요.
-# 3일마다 DB에 가벼운 조회 요청을 보내 일시정지를 막아요.
-# anon 권한이 없어 permission denied가 오지만, 요청이 DB까지 도달하므로 활동으로 기록돼요.
+# Supabase 무료 플랜은 활동이 적으면 프로젝트를 일시정지해요.
+# 매일 DB 함수 keep_alive()를 호출해 일시정지 가능성을 줄여요. (완전히 보장되지는 않아요)
+# 함수는 supabase/migrations/20261218000000_keep_alive.sql에 있고, 현재 시각만 돌려줘요.
 #
 # 필요한 저장소 Secrets (Settings → Secrets and variables → Actions):
 #   SUPABASE_URL              예: https://xxxx.supabase.co
@@ -9,7 +9,7 @@ name: Supabase keep-alive
 
 on:
   schedule:
-    - cron: "0 0 */3 * *" # 3일마다 09:00 KST
+    - cron: "17 0 * * *" # 매일 09:17 KST (GitHub 예약 실행이 몰리는 정각은 피함)
   workflow_dispatch:
 
 jobs:
@@ -26,17 +26,19 @@ jobs:
             echo "::error::SUPABASE_URL / SUPABASE_PUBLISHABLE_KEY secret이 설정되지 않았어요"
             exit 1
           fi
-          status=$(curl -sS -o response.json -w "%{http_code}" \
-            "$SUPABASE_URL/rest/v1/questions?select=id&limit=1" \
+          # 일시정지되면 주소 자체를 찾지 못해 curl이 실패해요.
+          if ! status=$(curl -sS --max-time 30 --retry 2 -o response.json -w "%{http_code}" \
+            -X POST "$SUPABASE_URL/rest/v1/rpc/keep_alive" \
             -H "apikey: $SUPABASE_KEY" \
-            -H "Authorization: Bearer $SUPABASE_KEY")
-          echo "HTTP $status"
-          cat response.json; echo
-          # anon 역할은 테이블 권한이 없어서(init 마이그레이션의 revoke) 보통 42501이 와요.
-          # 이 에러는 Postgres가 쿼리를 직접 처리했다는 뜻이라 활동으로 기록돼요.
-          if [ "$status" -eq 200 ] || grep -q '"code":"42501"' response.json; then
-            echo "DB에 도달했어요"
-          else
-            echo "::error::Supabase DB에 도달하지 못했어요 (프로젝트가 일시정지됐을 수 있어요)"
+            -H "Content-Type: application/json" \
+            -d '{}'); then
+            echo "::error::Supabase에 연결하지 못했어요 (프로젝트가 일시정지됐을 수 있어요)"
             exit 1
           fi
+          echo "HTTP $status"
+          cat response.json; echo
+          if [ "$status" -ne 200 ]; then
+            echo "::error::keep_alive() 호출이 실패했어요 (404면 마이그레이션이 적용됐는지 확인해 주세요)"
+            exit 1
+          fi
+          echo "DB 조회에 성공했어요"
